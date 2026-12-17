@@ -160,8 +160,8 @@ See [docs/how-wired-aa-works.md](docs/how-wired-aa-works.md) and
 
 Unpacked the firmware and mapped what's inside the head unit:
 
-| | |
-|---|---|
+| Component | Detail |
+|-----------|--------|
 | **CPU** | Intel Atom x86_64, running QNX hypervisor with a Linux guest VM |
 | **Linux** | ADIT Genivi6, kernel 4.9.52, `systemd`, GStreamer, ALSA, Wayland |
 | **Wi-Fi/BT** | CSR 4422666C chip, 2.4 GHz Wi-Fi 4, Bluetooth 4.0 (BlueZ 5.41) |
