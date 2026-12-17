@@ -6,8 +6,8 @@ The head unit's Android Auto binary (`androidauto_ps`) uses a C++ class called
 of `Transport` is `AoapTransport`, which talks over USB. We write a new
 `WifiTransport` that talks over a TCP socket instead.
 
-Everything in this document comes from reverse engineering firmware
-`Version13(RC2304)_F31BMM151-680`. Binaries analyzed:
+Everything in this document comes from static analysis and Ghidra decompilation of
+firmware `Version13(RC2304)_F31BMM151-680`. Binaries analyzed:
 `libaauto-aoap-transport.so` (27 KB), `libaauto-receiver.so` (1.9 MB),
 `libaauto-developers-auth.so` (12 KB), `androidauto_ps` (3.7 MB).
 
@@ -108,19 +108,15 @@ public:
 };
 ```
 
-**Note on `queueIncoming`:** From disassembly of `GalReceiver::queueIncoming(void*, ulong)`:
+**How bytes flow from `read()` to `GalReceiver`:** `GalReaderThread::run` @
+`0x36765699f0` calls `readOrFail(transport, buf, 4)` to get the 4-byte frame header,
+then `getAdditionalBytesToRead(header)` to learn the payload length, then
+`readOrFail(buf+4, payloadLen)` to get the payload, and finally
+`GalReceiver::queueIncoming(IoBuffer)`. `readOrFail` loops on virtual `read`
+(vtable `+0x18`) until the buffer is full (−1 = fatal → stop, −2 = retry).
 
-```
-1. Allocate IoBuffer (0x20 bytes): {data_ptr, len, offset=0, capacity=len}
-2. malloc(len); memcpy(src_buf, data, len)
-3. ChannelManager::queueIncoming(shared_ptr<IoBuffer>)
-4. Refcount cleanup
-```
-
-Transport's `read()` returns bytes to the caller (GalReceiver's reader thread).
-GalReceiver then copies them into an `IoBuffer` and passes them to `ChannelManager`
-for framing, decryption, and protobuf parsing. The Transport does **not** need to
-call `queueIncoming` itself — that's handled by the existing reader thread.
+The Transport does **not** call `queueIncoming` itself — that's handled by the
+reader thread, which is a member of the Transport object.
 
 ---
 
@@ -179,11 +175,11 @@ travel over USB or Wi-Fi.
 
 ---
 
-## The startAoap sequence: what happens when a phone connects
+## The connection sequence: what happens when a phone connects
 
-When a USB phone is plugged in, `androidauto_ps` runs this sequence (reconstructed
-with Ghidra from `androidauto_ps`; log labels in `CAndroidautoAccessorAauto.cpp`
-number the steps):
+When a USB phone is plugged in, `androidauto_ps` runs this sequence (recovered by
+Ghidra decompilation of `androidauto_ps`; log labels in
+`CAndroidautoAccessorAauto.cpp` number the steps):
 
 ```
 Step  What happens                                    Wi-Fi change?

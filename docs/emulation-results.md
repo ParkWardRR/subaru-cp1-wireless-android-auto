@@ -48,8 +48,8 @@ Transport::notifyStatus    = 0x3676569730
 SslWrapper::init           = 0x36764c3800
 ```
 
-This confirms the static reverse engineering was correct — the functions exist at the
-expected addresses with the expected signatures.
+This confirms the static analysis was correct — the functions exist at the expected
+addresses with the expected signatures.
 
 ### Test 2: TLS certificate loading — CONFIRMED
 
@@ -149,7 +149,7 @@ We evaluated four ways to test firmware code without the actual head unit:
 | **Live unit** (SSH or serial into real hardware) | Blocked on hardware | Everything |
 
 We used the **unit-level harness** approach. It answered the most critical questions
-(TLS works, status enum is valid, symbols match our RE) and revealed the GalReceiver
+(TLS works, status enum is valid, symbols match our analysis) and revealed the GalReceiver
 construction constraint — all without needing hardware.
 
 ---

@@ -5,9 +5,10 @@ in with a USB cable and use Android Auto. Understanding this is essential becaus
 the wireless AA project reuses almost all of it — only the "how bytes get from the
 phone to the head unit" part changes.
 
-All of this was determined by reverse engineering `androidauto_ps` and its libraries
-from firmware `Version13(RC2304)_F31BMM151-680`. The binary is stripped (no debug
-symbols), but dynamic symbol names and leaked source paths reveal the full structure.
+All of this was determined by static analysis and Ghidra decompilation of
+`androidauto_ps` and its libraries from firmware `Version13(RC2304)_F31BMM151-680`.
+The binary is stripped (no debug symbols), but dynamic symbol names and leaked
+source paths reveal the full structure.
 
 ## One process does everything
 

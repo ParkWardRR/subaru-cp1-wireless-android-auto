@@ -84,7 +84,7 @@ the internals without needing the actual head unit. Results:
 | Test | Result | Evidence |
 |------|--------|----------|
 | TLS certificate loading | Confirmed | `SslWrapper::init(root=1284, client=1146, key=1703)` returned success (exit 0) |
-| Transport status enum | Confirmed | All 14 values (0x190–0x19D / 400–413) accepted without crash; semantics recovered by Ghidra: 400–403 write / 410–413 read = OK / error / I-O-error (throttled) / timeout; only caller is `AoapTransport::validateTransfer` |
+| Transport status enum | Confirmed | All 14 values (0x190–0x19D / 400–413) accepted without crash. Ghidra decompilation recovered semantics: 400–403 write / 410–413 read = OK / error / I-O-error (throttled) / timeout; only caller is `AoapTransport::validateTransfer` |
 | Symbol resolution | Confirmed | `GalReceiver::init`, `start`, `queueIncoming`, `Transport::notifyStatus`, `SslWrapper::init` all found |
 | GalReceiver standalone | **Blocked, but understood** | No public constructor — `GalReceiver::GalReceiver()` = nil in every symbol table, because the default ctor is **fully inlined into `androidauto_ps`'s `Session::Session` @ `0x652780`** (`operator_new(0x1ac0)` + member ctors, `shared_ptr` member at Session +0xa0/+0xa8; dtor inlined too). Not placement-new, not a friend factory — there is no symbol to interpose, and none is needed (see transport-injection.md) |
 
@@ -126,18 +126,25 @@ The constructor takes two arguments (same pattern as `AoapTransport`):
 WifiTransport(std::shared_ptr<GalReceiver> rx, int sockfd);
 ```
 
-This library loads into `androidauto_ps` via `LD_PRELOAD`. It hooks the `startAoap`
-entry point and, when triggered by the orchestrator (no USB device present), intercepts
-at step 6 of the startup sequence:
+This library loads into `androidauto_ps` via `LD_PRELOAD`. It interposes two
+PLT-imported symbols:
 
-```
-Steps 1–5: Session setup, TLS certs, GalReceiver init, endpoint registration
-                                                                    (unchanged)
-Step 6:    AoapDevice::switchDevice(...)            → SKIP (no USB to switch)
-           AoapTransport(rx, info)                  → WifiTransport(rx, sockfd)
-           Transport::start()                       → same (inherited)
-Steps 7–8: GalReceiver::start(), publish state      (unchanged)
-```
+| Symbol | PLT | Effect |
+|--------|-----|--------|
+| `AoapDevice::switchDevice(…)` | — | Return 0 → skip USB AOA switch |
+| `AoapTransport::AoapTransport(shared_ptr<GalReceiver>, aoapTransportInfo_t*)` | `0x512f30` | Receives the live `shared_ptr<GalReceiver>` → vptr swap to WifiTransport |
+
+**The vptr-swap recipe** (from Ghidra decompilation):
+1. Call the **original** `AoapTransport` ctor via `dlsym(RTLD_NEXT,…)` — gets a
+   fully constructed `Transport` base (embedded reader/writer threads, status states,
+   the `shared_ptr`) for free, with no USB work
+2. Overwrite `*(void**)this` with `WifiTransport`'s vtable (5 slots)
+3. Store the Wi-Fi socket fd in a side table keyed by `this` (object is `0xa8` bytes —
+   allocation size baked into `androidauto_ps`, cannot grow it)
+
+After the ctor returns, `androidauto_ps` calls `Transport::start(0,0,0,0)` which
+starts `GalReaderThread` + `GalWriterThread` — both are members of the Transport
+and call virtual `read`/`write` on your vptr.
 
 TLS, protobuf parsing, video decoding, audio playback, touch input — all untouched.
 The `SslWrapper` inside `GalReceiver` uses the same embedded Google certificates
@@ -234,9 +241,9 @@ Once wireless AA works on the bench, make it survive reboots:
 |------|-----------|------------|
 | AP+STA not supported (hotspot is exclusive) | Medium | Serialize: one wireless projection at a time; wired-prefer |
 | `LD_PRELOAD` injection is fragile across firmware versions | Medium | Pin to known firmware version; test before updating |
-| `queueIncoming` data flow differs from static RE | Low | Disassembly is high-confidence; harness blocked only on GalReceiver constructor |
+| `queueIncoming` data flow differs from static analysis | Low | Ghidra-confirmed: `GalReaderThread::run` calls `readOrFail` (loops on virtual `read`) → `queueIncoming(IoBuffer)`; frame format fully recovered statically |
 | `ConnectionService` rejects our Bluetooth connect request | Low | Follow exact `ConnectProhibit*` pattern from CarPlay |
-| `notifyStatus` enum values cause unexpected behavior | Low | Semantics recovered (Ghidra): report 400/410 on successful write/read, 401/402/403 and 411/412/413 on failures; 404–409 are unhandled by the base class (logged + forwarded as 420). Exact spellings need live DLT |
+| `notifyStatus` enum values cause unexpected behavior | Low | Ghidra decompilation recovered semantics: report 400/410 on successful write/read, 401/402/403 and 411/412/413 on failures; 404–409 are unhandled by the base class (logged + forwarded as 420). Exact spellings need live DLT |
 | OTA update wipes the mod | High | Document re-install (SCP + systemctl); accept it |
 | 2.4 GHz Wi-Fi stutters during video | Low | 720p is sufficient for car use; tune channel selection |
 
