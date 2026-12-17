@@ -1,0 +1,16 @@
+# From lib/systemd/system/serial-getty-ttySC0.service
+# ROOT AUTOLOGIN on serial — no password
+
+[Unit]
+Description=sc16is752 terminal
+After=dev-ttySC0.device
+Wants=dev-ttySC0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/agetty --autologin root -L 115200 ttySC0 vt100
+
+# Device: ttySC0 (SC16IS752 UART bridge)
+# Baud: 115200 8N1
+# Connect 3.3V TTL USB-serial → instant root shell
