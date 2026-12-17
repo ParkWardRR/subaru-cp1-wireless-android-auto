@@ -18,7 +18,9 @@
 //   nm -D /usr/lib/libaauto-aoap-transport.so | grep AoapTransport
 //   nm -D /usr/lib/libaauto-aoap-device.so    | grep switchDevice
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -245,12 +247,38 @@ static ctor_fn_t g_real_ctor = nullptr;
 
 static void do_interpose_ctor(void *self, void *shared_ptr_ref, void *info) {
     if (!g_real_ctor) {
+        // Try RTLD_NEXT first (works with LD_PRELOAD)
         g_real_ctor = (ctor_fn_t)dlsym(RTLD_NEXT, SYM_CTOR_C1);
         if (!g_real_ctor)
             g_real_ctor = (ctor_fn_t)dlsym(RTLD_NEXT, SYM_CTOR_C2);
+
+        // Fallback: dlopen the library by name (works with dlopen-based loading
+        // and when the library is in a non-standard path)
         if (!g_real_ctor) {
-            LOG("FATAL: cannot find original AoapTransport ctor via dlsym");
-            LOG("Tried: %s", SYM_CTOR_C1);
+            static const char *search[] = {
+                "libaauto-aoap-transport.so",
+                "./libaauto-aoap-transport.so",
+                "/usr/lib/libaauto-aoap-transport.so",
+                "/usr/lib64/libaauto-aoap-transport.so",
+                nullptr
+            };
+            for (const char **p = search; *p && !g_real_ctor; p++) {
+                void *lib = dlopen(*p, RTLD_NOW | RTLD_NOLOAD);
+                if (!lib)
+                    lib = dlopen(*p, RTLD_NOW);
+                if (lib) {
+                    g_real_ctor = (ctor_fn_t)dlsym(lib, SYM_CTOR_C1);
+                    if (!g_real_ctor)
+                        g_real_ctor = (ctor_fn_t)dlsym(lib, SYM_CTOR_C2);
+                    if (g_real_ctor)
+                        LOG("found original ctor via dlopen(%s)", *p);
+                }
+            }
+        }
+
+        if (!g_real_ctor) {
+            LOG("FATAL: cannot find original AoapTransport ctor");
+            LOG("Tried RTLD_NEXT and dlopen for: %s", SYM_CTOR_C1);
             LOG("Run extract-symbols.sh on the live unit to get correct names");
             abort();
         }
@@ -311,7 +339,7 @@ int __attribute__((visibility("default")))
 wifi_switch(void *dev_info, void *transport_info, int *result)
     __asm__(SYM_SWITCH);
 
-int wifi_switch(void *dev_info, void *transport_info, int *result) {
+int wifi_switch(void * /*dev_info*/, void * /*transport_info*/, int *result) {
     LOG("switchDevice intercepted, returning 0");
     if (result)
         *result = 0;

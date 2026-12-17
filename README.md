@@ -1,6 +1,6 @@
 # Wireless Android Auto for Subaru Gen 4 (CP1)
 
-Adding wireless Android Auto to the 2020–2022 Subaru Legacy, Outback, WRX, and BRZ head units.
+Adding wireless Android Auto to the 2020–2023 Subaru Legacy, Outback, WRX, and BRZ head units.
 
 These cars have a Denso "Gen 4 CP1" head unit with an 11.6-inch touchscreen.
 They support **wired** Android Auto (plug in a USB cable) and **wireless** CarPlay
@@ -36,8 +36,8 @@ Here is the proof, extracted directly from the head unit's firmware:
 |-------|--------|------|
 | **1. Understand the system** | **Done** | Firmware analysis, Ghidra decompilation, emulation testing. Every question answered except one. |
 | **2. Get on a live unit** | Not started | Get a spare CP1, get a shell, run `iw list` (the one remaining question). |
-| **3. Wi-Fi Transport library** | Not started | ~200 lines of C++. Replace the 5 USB I/O methods with TCP socket equivalents. |
-| **4. Orchestrator daemon** | Not started | Bluetooth handshake, Wi-Fi hotspot, mDNS, TCP accept. Adapt from [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs). |
+| **3. Wi-Fi Transport library** | Code written | ~200 lines of C++. Replace the 5 USB I/O methods with TCP socket equivalents. Needs live-unit symbol verification. |
+| **4. Orchestrator daemon** | Code written | Bluetooth handshake, Wi-Fi hotspot, mDNS, TCP accept. Adapted from [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs). Needs live-unit testing. |
 | **5. Integration** | Not started | systemd units, wired/wireless arbitration, power management, in-car testing. |
 
 Full roadmap with time estimates and task breakdowns: [docs/roadmap.md](docs/roadmap.md)
@@ -243,6 +243,14 @@ evidence/
     root-cert.pem             Self-signed root (O=Google Automotive Link, 2014–2044)
     client-cert.pem           Client cert (O=Google-Linux-Reference)
     private-key.pem           RSA private key matching the client cert
+
+src/
+  wifi_transport.cpp          LD_PRELOAD shim — vptr-swap AoapTransport to TCP
+  orchestrator.cpp            Daemon: BT, Wi-Fi AP, mDNS, TCP accept, fd handoff
+  common.h                    Shared fd-passing helpers (SCM_RIGHTS)
+  Makefile                    Build for x86_64 Linux (native or cross-compile)
+  aa-wifi.sh                  Launcher script
+  extract-symbols.sh          Dump mangled names from live CP1 binaries
 
 tools/
   try_ssh_adit.sh             Script to test SSH access to a CP1 unit

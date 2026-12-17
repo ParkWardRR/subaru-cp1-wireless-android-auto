@@ -305,7 +305,7 @@ static int register_bt_profile() {
 // ---------------------------------------------------------------------------
 
 // Minimal protobuf encoder for WifiInfoResponse
-static size_t encode_wifi_info(uint8_t *buf, size_t cap) {
+static size_t encode_wifi_info(uint8_t *buf, size_t /*cap*/) {
     uint8_t *p = buf;
     auto put_varint = [&](uint64_t v) {
         while (v > 0x7f) { *p++ = (v & 0x7f) | 0x80; v >>= 7; }
@@ -341,7 +341,7 @@ static volatile sig_atomic_t g_running = 1;
 
 static void sighandler(int) { g_running = 0; }
 
-int main(int argc, char **argv) {
+int main(int /*argc*/, char ** /*argv*/) {
     signal(SIGINT,  sighandler);
     signal(SIGTERM, sighandler);
     signal(SIGPIPE, SIG_IGN);
