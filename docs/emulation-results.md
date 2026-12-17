@@ -79,8 +79,13 @@ We called `Transport::notifyStatus()` with every value from 0x190 (400) through
 0x19D (413). All 14 values were accepted without crashing. The function uses a
 switch statement internally: `status - 0x190 <= 0xD`.
 
-The exact names of each status code are still unknown (they would appear in DLT
-log output on a live unit). But we know the full range and that none cause problems.
+The exact *spellings* of each status code are still unknown — and the Ghidra pass
+(2026-12-16) showed why: no name table exists in any binary. But the **semantics**
+are recovered: 400–403 are the write channel and 410–413 the read channel, each
+carrying OK / error / I-O-error (rate-limited) / timeout; 404–409 hit the default
+case (logged as unknown) and are forwarded to the listener as 420. The only caller
+in the firmware is `AoapTransport::validateTransfer`, whose DLT strings name the
+cases. See `nbt-evo-toolkit/research_notes/subaru-aa-ghidra/ANALYSIS.md` §2.
 
 ### Test 4: GalReceiver standalone construction — BLOCKED
 
@@ -106,9 +111,13 @@ are null in zeroed memory, causing early-exit paths.
 **`queueIncoming` and `start` crash** because they try to lock mutexes that were
 never constructed.
 
-In the real head unit, `androidauto_ps` constructs GalReceiver internally — likely
-using placement-new or a friend/factory pattern. The constructor is not exported
-for external callers.
+In the real head unit, `androidauto_ps` constructs GalReceiver internally — and the
+Ghidra pass (2026-12-16) pinned down exactly how: **the default constructor is fully
+inlined into `Session::Session` @ `0x652780`** (`operator_new(0x1ac0)` + member
+ctors; `shared_ptr` member at Session +0xa0/+0xa8; the destructor is inlined there
+too, as the weak `shared_ptr<GalReceiver>::putRef` @ `0x54bff0` shows). It is
+*neither* placement-new *nor* a friend factory — there is simply no constructor
+symbol in any binary to call or interpose.
 
 ---
 
@@ -153,5 +162,5 @@ construction constraint — all without needing hardware.
 | Real phone-to-head-unit TLS handshake | Needs a phone and working Wi-Fi AP |
 | mDNS/Bluetooth pairing flow | Needs Bluetooth hardware |
 | HMI rendering of the AA view | Needs GPU and Weston compositor |
-| `notifyStatus` enum names | Needs DLT logs from a running system |
-| AA frame capture from a wired session | Needs USB-connected phone |
+| `notifyStatus` enum **spellings** | No name table exists in any binary (Ghidra pass confirmed) — only a live DLT capture or Google's GAL SDK headers can give Google's exact names; the *semantics* (write 400–403 / read 410–413 = OK/error/I-O-error/timeout, 404–409 unknown → 420) are recovered — see `nbt-evo-toolkit/research_notes/subaru-aa-ghidra/ANALYSIS.md` §2 |
+| ~~AA frame capture from a wired session~~ | **No longer needed** — the frame format was recovered statically (4-byte header `[channel][flags][len_be16]` + optional `message_size_be32` for FRAG_FIRST; flags: FragInfo 0=MORE/1=FIRST/2=LAST/3=SINGLE, bit2=control, bit3=TLS; max 0x3F00/frame) |

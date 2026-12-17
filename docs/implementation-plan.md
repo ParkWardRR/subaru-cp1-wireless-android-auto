@@ -84,9 +84,9 @@ the internals without needing the actual head unit. Results:
 | Test | Result | Evidence |
 |------|--------|----------|
 | TLS certificate loading | Confirmed | `SslWrapper::init(root=1284, client=1146, key=1703)` returned success (exit 0) |
-| Transport status enum | Confirmed | All 14 values (0x190–0x19D / 400–413) accepted without crash |
+| Transport status enum | Confirmed | All 14 values (0x190–0x19D / 400–413) accepted without crash; semantics recovered by Ghidra: 400–403 write / 410–413 read = OK / error / I-O-error (throttled) / timeout; only caller is `AoapTransport::validateTransfer` |
 | Symbol resolution | Confirmed | `GalReceiver::init`, `start`, `queueIncoming`, `Transport::notifyStatus`, `SslWrapper::init` all found |
-| GalReceiver standalone | **Blocked** | No public constructor — `GalReceiver::GalReceiver()` = nil in symbol table |
+| GalReceiver standalone | **Blocked, but understood** | No public constructor — `GalReceiver::GalReceiver()` = nil in every symbol table, because the default ctor is **fully inlined into `androidauto_ps`'s `Session::Session` @ `0x652780`** (`operator_new(0x1ac0)` + member ctors, `shared_ptr` member at Session +0xa0/+0xa8; dtor inlined too). Not placement-new, not a friend factory — there is no symbol to interpose, and none is needed (see transport-injection.md) |
 
 The last row is important: **GalReceiver cannot be constructed outside of
 `androidauto_ps`.** The head unit's AA binary creates it internally. This means our
@@ -236,7 +236,7 @@ Once wireless AA works on the bench, make it survive reboots:
 | `LD_PRELOAD` injection is fragile across firmware versions | Medium | Pin to known firmware version; test before updating |
 | `queueIncoming` data flow differs from static RE | Low | Disassembly is high-confidence; harness blocked only on GalReceiver constructor |
 | `ConnectionService` rejects our Bluetooth connect request | Low | Follow exact `ConnectProhibit*` pattern from CarPlay |
-| `notifyStatus` enum values cause unexpected behavior | Low | All 14 values (400–413) tested in emulation; names unknown but accepted |
+| `notifyStatus` enum values cause unexpected behavior | Low | Semantics recovered (Ghidra): report 400/410 on successful write/read, 401/402/403 and 411/412/413 on failures; 404–409 are unhandled by the base class (logged + forwarded as 420). Exact spellings need live DLT |
 | OTA update wipes the mod | High | Document re-install (SCP + systemctl); accept it |
 | 2.4 GHz Wi-Fi stutters during video | Low | 720p is sufficient for car use; tune channel selection |
 

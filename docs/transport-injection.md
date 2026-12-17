@@ -182,50 +182,50 @@ travel over USB or Wi-Fi.
 ## The startAoap sequence: what happens when a phone connects
 
 When a USB phone is plugged in, `androidauto_ps` runs this sequence (reconstructed
-from disassembly and log strings at entry point
-`CAndroidautoAccessorAauto::startAoap(t_usbDeviceInformation&)` @ `0x646e50`):
+with Ghidra from `androidauto_ps`; log labels in `CAndroidautoAccessorAauto.cpp`
+number the steps):
 
 ```
 Step  What happens                                    Wi-Fi change?
 ----  ----------------------------------------------- ----------------
- 1.   Session::Session(t_usbDeviceInformation)         Use WifiInfo
- 2.   Session::AuthenticatorSetup()                    Same (loads Google PEMs)
-        |-- DevelopersAuthenticator::setCertificates()
-        |-- SslWrapper::init(rootCert, clientCert, privateKey)
- 3.   Session::InitGALReciver(info)                    Same
-        |-- GalReceiver::init(callbacks)
-        |   |-- ChannelManager::init(MessageRouter*)
-        |   |-- MessageRouter::init(ChannelManager*)
-        |   |-- GalReceiver::registerService(Controller)
-        |   |-- MessageRouter::setupMapping(0, 0)
-        |   |-- ChannelManager::registerChannel(0, 0x80)
-        |-- store IControllerCallbacks
- 4.   Register all endpoints (each: construct + registerCallbacks + registerService):
-        |-- BluetoothEndpoint
-        |-- PhoneStatusEndpoint
-        |-- AlsaAudioSink (48 kHz stereo PCM — media)
-        |-- AlsaAudioSink (16 kHz mono — navigation guidance)
-        |-- AlsaAudioSource (microphone)
-        |-- WaylandInputSource (touchscreen)
-        |-- MediaPlaybackStatusEndpoint
-        |-- NavigationStatusEndpoint
-        |-- GstreamerVideoSink (mfxdecode -> waylandsink)
-        |-- SensorSourceEndpoint
-        |-- KeycodeSourceEndpoint                      Same (all endpoints unchanged)
- 5.   setSessionConfiguration                          Same
- 6.   AoapDevice::switchDevice(info, timeout)          SKIP (no USB to switch)
-      AoapTransport(galReceiver, transportInfo)        REPLACE: WifiTransport(rx, sockfd)
-      Transport::start()                               Same
- 7.   GalReceiver::start()                             Same
-        --> spawns GalReaderThread, GalWriterThread, WorkQueueThread
- 8.   Publish _State via ServiceFacade                 Same
+ 1.   CAndroidautoAccessorAauto::SwitchDevice         SKIP (nothing to switch)
+        |-- startAoap @ 0x646e50: build aoapTransportInfo
+        |     ("Android" / "Android Auto" / "http://www.bosch.com" /
+        |      "1234567890" + vendorId/productId/serial)
+        |-- AoapDevice::switchDevice(dev, info, out)   [10 s timeout]  <-- interpose
+ 2.   CAndroidautoAccessorAauto::StartConnection @ 0x654910
+        |-- operator_new(0x140) -> Session::Session @ 0x652780
+        |     GalReceiver constructed INLINE here: operator_new(0x1ac0),
+        |     Mutex/Semaphore/SslWrapper/string member ctors,
+        |     shared_ptr member at Session +0xa0 (refcount) / +0xa8 (ptr)
+        |-- Session::StartConnection @ 0x6544d0  ("Step 3" in its own logs)
+              |-- InitGALReciver @ 0x650210
+              |     GalReceiver::init(callbacks)   [ChannelManager::init,
+              |       MessageRouter::init, setupMapping(0,0)]
+              |     AuthenticatorSetup (Google PEMs -> SslWrapper::init)
+              |     setIdentityInfo("SUBARU") / setHeadUnitInfo("DENSO")
+              |     setSessionConfiguration (Base vs High/Middle UI flags)
+              |-- 11 endpoint setups:
+              |     VideoSink, InputSource, AudioSinkMedia, AudioSinkGuidance,
+              |     AudioSource, SensorSource, BluetoothEndpoint, PhoneStatus,
+              |     MediaPlaybackStatus, NavigationStatus, KeycodeSource
+              |-- GalReceiver::start() -> Controller::start()   [work queue ONLY;
+              |     the I/O threads do not exist yet]
+ 3.   operator_new(0xa8) -> AoapTransport(galReceiver, aoapInfo) @ 0x655011
+        REPLACE: WifiTransport(rx, sockfd)             <-- interpose
+      Transport::start(0,0,0,0)
+        starts the GalReaderThread @ +0x18 and GalWriterThread @ +0x38,
+        which are MEMBERS OF THE TRANSPORT (not of GalReceiver)  Same
+ 4.   Publish _State via ServiceFacade                 Same
         --> HMI switches to Android Auto view
 ```
 
-**Only step 6 changes.** Steps 1--5 and 7--8 are identical. The USB-specific
-`AoapDevice::switchDevice` call (which puts the phone into Android Open Accessory
-mode) is skipped because there's no USB connection. The `AoapTransport` constructor
-is replaced with `WifiTransport`. Everything else runs exactly as before.
+**What changes for Wi-Fi:** the `AoapDevice::switchDevice` call (Step 1 — puts the
+phone into Android Open Accessory mode over USB) is skipped, and the `AoapTransport`
+constructor (Step 3) is replaced with `WifiTransport`. Everything else — including
+`GalReceiver::start()` and all endpoints — runs exactly as before. Note the ordering:
+`GalReceiver::start()` runs *before* the transport exists, and the reader/writer
+threads live in the transport and are started by `Transport::start`.
 
 ### USB state machine states (all, from firmware strings)
 
@@ -303,9 +303,32 @@ USB AOAP bulk endpoints (today)   |   TCP socket (proposed)
 
 ### Protocol details
 
-- **Framing:** Custom length-prefixed frames with fragmentation support. Error string:
-  `"Framing error: len=%lu framelen=%d"`. Flags: `FRAG_FIRST` (start of message
-  with `message_size`), `FRAG_MORE` (continuation fragment).
+- **Framing:** Custom length-prefixed frames (recovered statically by Ghidra,
+  2026-12-16 — no capture needed):
+
+  ```
+  byte 0      channel id (0 = control channel; 256-entry table at GalReceiver+0x900)
+  byte 1      flags
+                bits 0-1 (0x03) FragInfo: 0=FRAG_MORE, 1=FRAG_FIRST,
+                                 2=FRAG_LAST, 3=FRAG_SINGLE (whole message)
+                bit 2   (0x04) control frame -> ChannelManager::handleChannelControl
+                                 (set for ChannelOpenResponse / ChannelCloseNotification)
+                bit 3   (0x08) payload is TLS ciphertext (SslWrapper pipeline);
+                                 REQUIRED for channel != 0
+                bits 4-7      unused in this build
+  bytes 2-3   payload length, big-endian uint16
+  [bytes 4-7] total message size, big-endian uint32, PRESENT ONLY for FragInfo==1
+  payload     `length` bytes (max 0x3F00 = 16128 per frame; messages >= 0x3F01
+              are split FIRST/MORE.../LAST)
+  ```
+
+  Error strings: `"Framing error: len=%lu framelen=%d"` (decodeFrame, exact-length
+  check), `"Framing error: expected FRAG_FIRST->message_size=%d, received=%d"`
+  (framesToMessage), `"Bad payload length %d. Shutting down due to potential
+  framing error."` (reader thread). Encoder/decoder:
+  `ChannelManager::encodeFrame` @ `0x367655e620` / `decodeFrame` @ `0x367655e7b0`;
+  reader loop `GalReaderThread::run` @ `0x36765699f0` (read 4 header bytes →
+  `getAdditionalBytesToRead` → read payload → `queueIncoming`).
 - **Security:** TLS with mutual authentication (client cert + root cert + private key).
   Error: `"Shutting down connection due to authentication failure"`.
 - **Service discovery:** `ServiceDiscoveryRequest` / `ServiceDiscoveryResponse` protobuf.
@@ -323,20 +346,40 @@ The `notifyStatus` method reports connection state changes. The status values ar
 integers in the range **0x190 to 0x19D (decimal 400 to 413)**, giving 14 possible
 values.
 
-Evidence from disassembly (`notifyStatus` switch statement):
+Evidence from disassembly (`notifyStatus` switch statement @ `0x3676569730`):
 ```
-status - 0x190 <= 0xD    // range check: 14 values
+status - 0x190 <= 0xD    // range check: 14 values, then a default case
 ```
 
-Observed immediates in the binary: `0x190` (400), `0x192` (402), `0x19A` (410),
-`0x19C` (412).
+**Semantics recovered by Ghidra (2026-12-16)** — two independent channels, each with
+an "OK" seed value (the `AoapTransport` ctor sets `+0x74 = 400`, `+0x7c = 410`):
 
-Default case logs: `"Notified unknown status/error (%d)."`
+| value | name (best supported) | behaviour in `notifyStatus` | emitted by |
+|---|---|---|---|
+| 400 | write OK | set write-state, reset throttle, notify (dedup) | `validateTransfer(result==0, write)` |
+| 401 | write error | set write-state, notify | `validateTransfer(other err, write)` |
+| 402 | write I/O error | set write-state, notify **rate-limited** (1 per 10 calls) | `validateTransfer(-1, write)` |
+| 403 | write timeout | set write-state, notify | `validateTransfer(-7, write)` |
+| 404-409 | *not handled* | `default` → logs `"Notified unknown status/error (%d)."` and notifies the listener with **420 (0x1a4)** | never |
+| 410 | read OK | set read-state, reset throttle, notify (dedup) | `validateTransfer(result==0, read)` **and** `validateTransfer(-7, read)` (read timeout is treated as benign) |
+| 411 | read error | set read-state, notify | `validateTransfer(other err, read)` |
+| 412 | read I/O error | set read-state, notify **rate-limited** (1 per 10) | `validateTransfer(-1, read)` |
+| 413 | read timeout (inferred) | set read-state, notify | never emitted by this firmware |
 
-Emulation confirmed all 14 values are accepted without crashing.
+* Only caller in the entire firmware is `AoapTransport::validateTransfer(int, bool)`
+  @ `0x36752022c0` (`libaauto-receiver.so` has **zero** internal call sites); its DLT
+  strings name the cases (`"I/O error (%d) occurred during read"`, `"Timeout (%d)
+  occurred during write"`, …).
+* The enum reaches **at least 420** (the default branch forwards unknowns as 0x1a4).
+* Emulation confirmed all 14 values are accepted without crashing.
+* **Exact symbolic spellings still not recovered** — and no longer expected to be:
+  there is no `GalReceiverTransportStatus_Name` / name table / string in
+  `androidauto_ps`, `libaauto-receiver.so`, `libaauto-aoap-transport.so`,
+  `libaauto-fs-auth.so` or `libaauto-developers-auth.so`. Only a live DLT capture of a
+  real session (`aauto_transport` context) or Google's GAL SDK headers can confirm the
+  spellings; the semantics above are sufficient to implement against.
 
-Exact symbolic names for each value are not yet recovered (need Ghidra enum analysis
-or live DLT log capture).
+Full write-up: `nbt-evo-toolkit/research_notes/subaru-aa-ghidra/ANALYSIS.md` (§2).
 
 ---
 
@@ -357,8 +400,27 @@ Evidence:
           null shared_ptr refcounts in ChannelManager subobject
 ```
 
-`androidauto_ps` constructs `GalReceiver` internally using placement-new or a
-friend factory. The constructor is not exported.
+**Ghidra pass (2026-12-16) — how it is actually constructed:** neither placement-new
+nor a friend factory. The default constructor is *fully inlined into `androidauto_ps`*,
+inside `Session::Session` @ `0x652780` (source
+`…/androidautoservice/accessor/src/CAndroidautoAccessorAauto.cpp`):
+
+```c
+local = operator_new(0x1ac0);              // sizeof(GalReceiver) == 6848
+// zero-fill 256-entry channel table  +0x900..+0x1900
+Mutex::Mutex(+0x1910); Semaphore::Semaphore(+0x1938); SslWrapper::SslWrapper(+0x1aa0);
+// std::string SSOs +0x1988..+0x1a68, secondary-base vptr +0x1968
+// stored as shared_ptr member: Session+0xa0 = refcount(4 bytes), +0xa8 = GalReceiver*
+```
+
+The destructor is inlined in the same translation unit (weak
+`shared_ptr<GalReceiver>::putRef` @ `0x54bff0`, 3 sites) — which is why no
+`GalReceiver` constructor/destructor symbol exists in *any* binary and a harness
+`dlsym` returns nil. Ownership: `CAndroidautoAccessorAauto::StartConnection` @
+`0x654910` allocates the `Session` (`operator_new(0x140)`), which constructs the
+receiver, then runs `Session::StartConnection` (init + endpoints +
+`GalReceiver::start()`), and only then allocates the `AoapTransport`
+(`operator_new(0xa8)` @ `0x655011`) and calls `Transport::start(0,0,0,0)`.
 
 **What this means for the implementation:** A standalone daemon cannot create its own
 `GalReceiver`. The `WifiTransport` **must run inside `androidauto_ps`** via
@@ -380,11 +442,28 @@ We only replace step 6 of the startup sequence: swap `AoapTransport` for
 The daemon is delivered as a shared library (`libaauto-wifi-transport.so`) that:
 
 1. Is loaded into `androidauto_ps` via `LD_PRELOAD`
-2. Hooks the `startAoap` entry point (`CAndroidautoAccessorAauto::startAoap` @ `0x646e50`)
-3. When no USB device is present, intercepts at step 6:
-   - Skips `AoapDevice::switchDevice`
-   - Creates `WifiTransport(galReceiver, sockfd)` instead of `AoapTransport`
-4. Calls inherited `Transport::start()` then `GalReceiver::start()`
+2. Interposes the **imported dynamic symbols** (these are what a preload can actually
+   replace — `GalReceiver` itself has no symbol to interpose):
+   - `adit::aauto::AoapDevice::switchDevice(...)` — called by `startAoap` @
+     `0x646e50`; return 0 to skip the USB AOA switch (Step 1 passes without a phone
+     on USB)
+   - `adit::aauto::AoapTransport::AoapTransport(shared_ptr<GalReceiver>,
+     aoapTransportInfo_t*)` — called at `0x655011` (PLT `0x512f30` → GOT `0x98eed8`).
+     **This is the hook point**: it receives the already-constructed GalReceiver as
+     its second argument, and its stock body does *no* USB work (verified: it only
+     copies the shared_ptr, sets the vptr, constructs the embedded
+     `GalReaderThread` @ +0x18 / `GalWriterThread` @ +0x38, clears the stop flag and
+     seeds status states 400/410).
+3. Recommended construction trick: `dlopen` the real `libaauto-aoap-transport.so`,
+   `dlsym` and **call the original constructor** (correct base layout + embedded
+   threads for free), then overwrite the vptr at `+0` with your `WifiTransport`
+   vtable (5 slots: `~dtor`, `~dtor(delete)`, `abortReads`, `read`, `write`).
+   The allocation size `0xa8` is baked into `androidauto_ps`, so keep the socket fd
+   in a side table keyed by `this`.
+4. Let the stock code run the rest: `Transport::start(0,0,0,0)` starts the embedded
+   reader/writer threads (do **not** call `GalReceiver::start()` yourself — it already
+   ran inside `Session::StartConnection`, *before* the transport existed, and only
+   starts the work queue)
 5. Publishes `_State(ConnectionState=connected)` on `/dev/service_bus` so the HMI
    switches to the Android Auto view
 
