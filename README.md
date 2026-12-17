@@ -30,9 +30,19 @@ Here is the proof, extracted directly from the head unit's firmware:
 
 ---
 
-## What's left to build
+## Roadmap
 
-### Before writing any code
+| Phase | Status | What |
+|-------|--------|------|
+| **1. Understand the system** | **Done** | Firmware analysis, Ghidra decompilation, emulation testing. Every question answered except one. |
+| **2. Get on a live unit** | Not started | Get a spare CP1, get a shell, run `iw list` (the one remaining question). |
+| **3. Wi-Fi Transport library** | Not started | ~200 lines of C++. Replace the 5 USB I/O methods with TCP socket equivalents. |
+| **4. Orchestrator daemon** | Not started | Bluetooth handshake, Wi-Fi hotspot, mDNS, TCP accept. Adapt from [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs). |
+| **5. Integration** | Not started | systemd units, wired/wireless arbitration, power management, in-car testing. |
+
+Full roadmap with time estimates and task breakdowns: [docs/roadmap.md](docs/roadmap.md)
+
+### What's needed right now
 
 1. **A bench CP1 head unit** — 2020–2022 Outback or Legacy, part number prefix
    `86201AN`. Used units available on eBay for $200–400. Needed for live testing
@@ -40,22 +50,8 @@ Here is the proof, extracted directly from the head unit's firmware:
 
 2. **One Wi-Fi answer from a live unit** — can the Wi-Fi chip run a hotspot and
    stay connected to home Wi-Fi at the same time? Run `iw list` once you have
-   shell access. Either answer works (see [docs/implementation-plan.md](docs/implementation-plan.md)).
-
-### Implementation work
-
-3. **Wi-Fi Transport library** — a C++ shared library that replaces the USB
-   transport with a Wi-Fi (TCP) transport. Only 5 methods to implement. Loaded
-   into the head unit's AA process at startup.
-   See [docs/transport-injection.md](docs/transport-injection.md).
-
-4. **Orchestrator daemon** — manages the Bluetooth handshake, Wi-Fi hotspot
-   lifecycle, mDNS advertisement, and TCP connection. Adapts logic from
-   [aa-proxy-rs](https://github.com/aa-proxy/aa-proxy-rs). See
-   [docs/implementation-plan.md](docs/implementation-plan.md).
-
-5. **systemd integration** — on-demand service units (same pattern as CarPlay's
-   `cplay-hostapd.service`).
+   shell access. Either answer works — this just determines whether AA and CarPlay
+   can run wireless sessions simultaneously or take turns.
 
 ---
 
@@ -233,7 +229,8 @@ docs/
   why-wireless-works.md       CarPlay wireless proves every piece of infrastructure
   transport-injection.md      The Transport vtable and how to replace it
   ghidra-analysis.md          Ghidra decompilation: construction path, call order, frame format
-  implementation-plan.md      Step-by-step build plan
+  roadmap.md                  Phase-by-phase plan with time estimates
+  implementation-plan.md      Step-by-step build plan (detailed)
   shell-access.md             How to get a command line on the head unit
   firmware-format.md          How firmware updates are packaged and signed
   emulation-results.md        What we learned by running firmware libraries on a PC
